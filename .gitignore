@@ -1,0 +1,14 @@
+# Unity-generated folders and local editor state
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Bb]uild/
+/[Bb]uilds/
+
+# Generated IDE files
+/.vs/
+/*.csproj
+/*.sln
+/*.slnx
