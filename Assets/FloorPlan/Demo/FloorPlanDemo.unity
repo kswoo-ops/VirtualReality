@@ -63,6 +63,7 @@ MonoBehaviour:
   referenceEnd: {x: 485, y: 70}
   referenceMeters: 8
   wallHeight: 2.8
+  enableDesktopWalkthrough: 1
 --- !u!1660057539 &9223372036854775807
 SceneRoots:
   m_ObjectHideFlags: 0
