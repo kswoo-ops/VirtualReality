@@ -1,0 +1,93 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &5107278647134346060
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 5045508827514044291}
+  - component: {fileID: 2064708004643459870}
+  - component: {fileID: 4808534089350633972}
+  m_Layer: 0
+  m_Name: Floor Plan Prototype
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &5045508827514044291
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5107278647134346060}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &2064708004643459870
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5107278647134346060}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 69e3a0345699491d844bc38ffe0cc678, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  wallMaterial: {fileID: 0}
+--- !u!114 &4808534089350633972
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5107278647134346060}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: da3f401aeb1c41ac82c137a9d657de07, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  plan: {fileID: 2800000, guid: a61a66eb45c8d9b41b50e56490fa04a6, type: 3}
+  referenceStart: {x: 862, y: 3381}
+  referenceEnd: {x: 2213, y: 3381}
+  referenceMeters: 7.122
+  wallHeight: 2.8
+  furniture:
+  - image: {fileID: 2800000, guid: a61a66eb45c8d9b41b50e56490fa04a6, type: 3}
+    kind: 0
+    area:
+      serializedVersion: 2
+      x: 1401
+      y: 1911
+      width: 82
+      height: 82
+    height: 0.75
+  - image: {fileID: 2800000, guid: a61a66eb45c8d9b41b50e56490fa04a6, type: 3}
+    kind: 1
+    area:
+      serializedVersion: 2
+      x: 1344
+      y: 1919
+      width: 54
+      height: 83
+    height: 0.85
+  - image: {fileID: 2800000, guid: a61a66eb45c8d9b41b50e56490fa04a6, type: 3}
+    kind: 2
+    area:
+      serializedVersion: 2
+      x: 1069
+      y: 2322
+      width: 1134
+      height: 164
+    height: 0.9
