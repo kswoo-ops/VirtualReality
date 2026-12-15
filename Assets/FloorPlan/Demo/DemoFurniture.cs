@@ -10,7 +10,8 @@ namespace FloorPlanVR
         {
             [InspectorName("테이블")] Table,
             [InspectorName("의자")] Chair,
-            [InspectorName("카운터")] Counter
+            [InspectorName("카운터")] Counter,
+            [InspectorName("소파")] Sofa
         }
 
         [SerializeField] internal Texture2D image;
@@ -23,6 +24,7 @@ namespace FloorPlanVR
         {
             Kind.Chair => 0.46f, // a round backless stool: it has no front, so it never needs turning
             Kind.Counter => 0.90f,
+            Kind.Sofa => 0.80f,
             _ => 0.75f
         };
 
@@ -83,6 +85,20 @@ namespace FloorPlanVR
             Color wood = DemoFinishes.Oak;
             Color frame = DemoFinishes.Charcoal;
             float top = Mathf.Min(height * 0.10f, 0.055f);
+            if (kind == Kind.Sofa)
+            {
+                var fabric = new Color(0.36f, 0.43f, 0.50f);
+                var cushion = new Color(0.45f, 0.53f, 0.60f);
+                float arm = Mathf.Min(0.16f, width * 0.1f);
+                float seatTop = 0.42f;
+                Part("Sofa frame", new Vector3(0f, seatTop * 0.5f - 0.02f, 0f), new Vector3(width, seatTop - 0.04f, depth), fabric, 0.03f);
+                Part("Seat cushion", new Vector3(0f, seatTop + 0.05f, depth * 0.08f), new Vector3(width - 2f * arm, 0.12f, depth * 0.80f), cushion, 0.04f);
+                float backHeight = height - seatTop;
+                Part("Backrest", new Vector3(0f, seatTop + backHeight / 2f, -depth * 0.39f), new Vector3(width, backHeight, depth * 0.22f), fabric, 0.05f);
+                for (int side = -1; side <= 1; side += 2)
+                    Part("Armrest", new Vector3(side * (width / 2f - arm / 2f), seatTop + 0.12f, 0f), new Vector3(arm, 0.28f, depth), fabric, 0.04f);
+                return;
+            }
             if (kind == Kind.Counter)
             {
                 float baseHeight = Mathf.Min(height * 0.09f, 0.075f);

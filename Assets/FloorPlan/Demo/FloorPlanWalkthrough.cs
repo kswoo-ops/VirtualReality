@@ -15,23 +15,19 @@ namespace FloorPlanVR
         private Vector3 spawn;
         private Bounds roomBounds;
         private string walkthroughTitle;
-        private float lastAspect;
         private float pitch;
         private float yaw;
         private float fallSpeed;
         private bool capturedPointer;
         private bool showControls = true;
-        private float orbitYaw;
-        private float orbitPitch;
-        private float orbitSize;
-        private float startSize;
-        private Vector3 orbitTarget;
+        private OverviewOrbit orbit;
         private GUIStyle titleStyle;
         private GUIStyle hintStyle;
 
         internal void Initialize(Camera overview, GameObject ceiling, Vector3 spawn, Bounds roomBounds, string walkthroughTitle)
         {
             this.overview = overview;
+            orbit = new OverviewOrbit(overview);
             this.ceiling = ceiling;
             this.spawn = spawn;
             this.roomBounds = roomBounds;
@@ -68,20 +64,7 @@ namespace FloorPlanVR
                 SetOverview(!overview.enabled);
             if (overview.enabled)
             {
-                if (!Mathf.Approximately(overview.aspect, lastAspect))
-                {
-                    float previous = lastAspect;
-                    lastAspect = overview.aspect;
-                    if (previous > 0.01f && orbitSize > 0f)
-                    {
-                        // Keep what is on screen when the window is resized.
-                        orbitSize *= Mathf.Max(1f, previous / lastAspect);
-                        startSize = Mathf.Max(startSize, orbitSize);
-                    }
-                    else
-                        ResetOverview();
-                }
-                UpdateOverview();
+                orbit.Update(roomBounds);
                 return;
             }
             if (WalkInput.KeyDown(KeyCode.R))
@@ -113,57 +96,6 @@ namespace FloorPlanVR
 
             if (transform.position.y < spawn.y - 2f)
                 ResetView();
-        }
-
-        // Overview camera: left drag orbits, right or middle drag pans, the wheel zooms, R resets and T looks straight down.
-        private void ResetOverview()
-        {
-            FloorPlanDemo.FrameOverview(overview, roomBounds);
-            lastAspect = overview.aspect;
-            Vector3 angles = overview.transform.eulerAngles;
-            orbitYaw = angles.y;
-            orbitPitch = angles.x;
-            orbitTarget = roomBounds.center;
-            orbitSize = startSize = overview.orthographicSize;
-        }
-
-        private void UpdateOverview()
-        {
-            if (orbitSize <= 0f)
-                ResetOverview();
-            if (WalkInput.KeyDown(KeyCode.R))
-                ResetOverview();
-            else if (WalkInput.KeyDown(KeyCode.T))
-                orbitPitch = 90f;
-
-            Vector2 drag = WalkInput.PointerDelta();
-            if (WalkInput.MouseHeld(0))
-            {
-                orbitYaw += drag.x * 0.25f;
-                orbitPitch = Mathf.Clamp(orbitPitch - drag.y * 0.25f, 8f, 90f);
-            }
-            else if (WalkInput.MouseHeld(1) || WalkInput.MouseHeld(2))
-            {
-                float perPixel = 2f * orbitSize / Mathf.Max(1, Screen.height);
-                Quaternion turn = Quaternion.Euler(0f, orbitYaw, 0f);
-                orbitTarget -= turn * Vector3.right * (drag.x * perPixel);
-                orbitTarget -= turn * Vector3.forward * (drag.y * perPixel / Mathf.Max(0.25f, Mathf.Sin(orbitPitch * Mathf.Deg2Rad)));
-                Vector3 extent = roomBounds.extents;
-                orbitTarget = new Vector3(
-                    Mathf.Clamp(orbitTarget.x, roomBounds.min.x - extent.x, roomBounds.max.x + extent.x),
-                    roomBounds.center.y,
-                    Mathf.Clamp(orbitTarget.z, roomBounds.min.z - extent.z, roomBounds.max.z + extent.z));
-            }
-
-            float wheel = WalkInput.Scroll();
-            if (wheel != 0f)
-                orbitSize = Mathf.Clamp(orbitSize * Mathf.Pow(0.88f, wheel), startSize * 0.12f, startSize * 3f);
-
-            Quaternion rotation = Quaternion.Euler(orbitPitch, orbitYaw, 0f);
-            float radius = roomBounds.extents.magnitude;
-            overview.transform.rotation = rotation;
-            overview.transform.position = orbitTarget - rotation * Vector3.forward * (2f * radius + 1f);
-            overview.orthographicSize = orbitSize;
         }
 
         internal void UpdateRoom(Bounds bounds, Vector3 newSpawn, bool onFloor)
@@ -214,7 +146,7 @@ namespace FloorPlanVR
         {
             overview.enabled = active;
             if (active)
-                ResetOverview();
+                orbit.Reset(roomBounds);
             eye.enabled = !active;
             ceiling.SetActive(!active);
             if (active)

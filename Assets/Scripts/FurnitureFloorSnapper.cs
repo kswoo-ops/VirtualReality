@@ -4,12 +4,13 @@ using UnityEngine.InputSystem;
 using UnityEngine.Rendering;
 using UnityEngine.XR.Interaction.Toolkit;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
+using UnityEngine.XR.Interaction.Toolkit.Transformers;
 
 namespace FloorPlanVR
 {
     [RequireComponent(typeof(Rigidbody))]
     [RequireComponent(typeof(XRGrabInteractable))]
-    public sealed class FurnitureFloorSnapper : MonoBehaviour
+    public sealed class FurnitureFloorSnapper : MonoBehaviour, IXRGrabTransformer
     {
         [Header("Floor & Gravity")]
         [SerializeField] private float fallbackFloorY = 0f;
@@ -43,9 +44,25 @@ namespace FloorPlanVR
 
         private Rigidbody rb;
         private XRGrabInteractable grabInteractable;
-        private XRBaseInteractable.MovementType originalMovementType;
         private float currentYaw;
+        private float turned; // added by the turn button while held
+        private static readonly HashSet<FurnitureFloorSnapper> held = new HashSet<FurnitureFloorSnapper>();
+
+        public static bool AnyHeld => held.Count > 0;
+
+        // Holding: the toolkit asks for the target pose, and all snapping happens on that pose before it is applied.
+        // Moving the object afterwards instead would fight the toolkit every frame, which looks like fluttering.
+        private const float FollowTime = 0.10f;
+        private Pose heldPose, heldGoal;
+        private bool heldNearFloor;
+        private readonly FurnitureWallGuard guard = new FurnitureWallGuard();
         private IReadOnlyList<EditableWall> walls;
+
+        // Reused every frame while a piece is held, so holding creates no garbage.
+        private static readonly RaycastHit[] floorHits = new RaycastHit[32];
+        private static readonly List<Renderer> renderers = new List<Renderer>();
+        private static readonly List<Collider> colliders = new List<Collider>();
+        private readonly Dictionary<Transform, bool> floorObjects = new Dictionary<Transform, bool>(); // reading a name creates a string
 
         private GameObject ghostObject;
         private readonly List<Material> ghostMaterials = new List<Material>();
@@ -72,10 +89,13 @@ namespace FloorPlanVR
             rb.useGravity = true;
             rb.isKinematic = false;
             rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
-            rb.interpolation = RigidbodyInterpolation.Interpolate;
+            rb.interpolation = RigidbodyInterpolation.None; // it would pull a held piece back toward older positions
+            rb.constraints = RigidbodyConstraints.FreezeRotationX | RigidbodyConstraints.FreezeRotationZ;
 
-            originalMovementType = defaultMovementType;
             grabInteractable.movementType = defaultMovementType;
+            grabInteractable.throwOnDetach = false;
+            // Keep the piece where it was touched instead of pulling its center to the hand.
+            grabInteractable.useDynamicAttach = true;
         }
 
         public void ConfigureSnapSettings(
@@ -109,10 +129,14 @@ namespace FloorPlanVR
         {
             rb = GetComponent<Rigidbody>();
             grabInteractable = GetComponent<XRGrabInteractable>();
-            originalMovementType = grabInteractable != null
-                ? grabInteractable.movementType
-                : XRBaseInteractable.MovementType.VelocityTracking;
             currentYaw = transform.eulerAngles.y;
+
+            // The general transformer follows the hand, then this component corrects the result.
+            var follow = GetComponent<XRGeneralGrabTransformer>();
+            if (follow == null)
+                follow = gameObject.AddComponent<XRGeneralGrabTransformer>();
+            grabInteractable.AddSingleGrabTransformer(follow);
+            grabInteractable.AddSingleGrabTransformer(this);
         }
 
         private void OnEnable()
@@ -134,6 +158,7 @@ namespace FloorPlanVR
                 grabInteractable.selectExited.RemoveListener(OnReleased);
             }
 
+            held.Remove(this);
             UnregisterScaleActions();
             SetGhostActive(false);
         }
@@ -169,23 +194,18 @@ namespace FloorPlanVR
 
         private void OnScaleUpPerformed(InputAction.CallbackContext context)
         {
-            Debug.Log($"[FurnitureFloorSnapper] scaleUpAction performed on {gameObject.name}, isSelected={grabInteractable?.isSelected}", this);
             AdjustHeldScale(scaleStep);
         }
 
         private void OnScaleDownPerformed(InputAction.CallbackContext context)
         {
-            Debug.Log($"[FurnitureFloorSnapper] scaleDownAction performed on {gameObject.name}, isSelected={grabInteractable?.isSelected}", this);
             AdjustHeldScale(-scaleStep);
         }
 
         private void AdjustHeldScale(float delta)
         {
             if (grabInteractable == null || !grabInteractable.isSelected)
-            {
-                Debug.Log($"[FurnitureFloorSnapper] AdjustHeldScale skipped (isSelected={grabInteractable?.isSelected}) on {gameObject.name}", this);
-                return;
-            }
+                return; // every piece hears the buttons
 
             Vector3 before = transform.localScale;
             Vector3 s = before;
@@ -204,42 +224,125 @@ namespace FloorPlanVR
             float bottomY = GetLowestBoundY();
             bool nearFloor = (bottomY - floorY) <= snapDistanceFromFloor;
             if (nearFloor)
+            {
                 SnapBottomToY(floorY, bottomY);
+                heldPose.position.y = transform.position.y;
+            }
 
-            UpdatePlacementGhost(floorY, nearFloor);
+            UpdatePlacementGhost(floorY);
         }
 
         private void OnGrabbed(SelectEnterEventArgs args)
         {
-            if (grabInteractable != null)
-                originalMovementType = grabInteractable.movementType;
-
+            held.Add(this);
+            turned = 0f;
             currentYaw = transform.eulerAngles.y;
+            floorObjects.Clear();
             if (keepUprightWhileGrabbed)
                 transform.rotation = Quaternion.Euler(0f, currentYaw, 0f);
-
-            if (snapToWallWhenNear)
-                SnapToNearbyWallIfNear();
-
-            float floorY = ResolveFloorHeight();
-            float bottomY = GetLowestBoundY();
-            bool nearFloor = (bottomY - floorY) <= snapDistanceFromFloor;
-            UpdateGrabPhysics(nearFloor);
+            heldPose = new Pose(transform.position, transform.rotation);
+            heldNearFloor = (GetLowestBoundY() - ResolveFloorHeight()) <= snapDistanceFromFloor;
+            guard.Prepare(walls, transform);
+            heldGoal = heldPose;
 
             if (showPlacementGhost)
             {
                 EnsureGhost();
-                UpdatePlacementGhost(floorY, nearFloor);
+                UpdatePlacementGhost(ResolveFloorHeight());
             }
+        }
+
+        bool IXRGrabTransformer.canProcess => isActiveAndEnabled;
+        void IXRGrabTransformer.OnLink(XRGrabInteractable grab) { }
+        void IXRGrabTransformer.OnGrab(XRGrabInteractable grab) { }
+        void IXRGrabTransformer.OnGrabCountChanged(XRGrabInteractable grab, Pose targetPose, Vector3 localScale) { }
+        void IXRGrabTransformer.OnUnlink(XRGrabInteractable grab) { }
+
+        void IXRGrabTransformer.Process(XRGrabInteractable grab, XRInteractionUpdateOrder.UpdatePhase updatePhase,
+            ref Pose targetPose, ref Vector3 localScale)
+        {
+            localScale = transform.localScale; // the scale buttons change it directly
+            if (updatePhase == XRInteractionUpdateOrder.UpdatePhase.Dynamic)
+            {
+                Pose goal = heldGoal = SnappedPose(targetPose);
+                // Ease toward the goal. This hides hand tremor and turns every snap into a short glide.
+                float share = 1f - Mathf.Exp(-Time.deltaTime / FollowTime);
+                heldPose = Reachable(heldPose, new Pose(Vector3.Lerp(heldPose.position, goal.position, share),
+                    Quaternion.Slerp(heldPose.rotation, goal.rotation, share)));
+            }
+            targetPose = heldPose; // the same pose again just before rendering
+        }
+
+        // The straight line to the goal can cut through the end of a wall, and a turning piece needs more room.
+        // Without that room it keeps its direction, then its height, and at last it stays where it is.
+        private Pose Reachable(Pose from, Pose to)
+        {
+            Vector2 start = FurnitureWallGuard.Flat(from.position), end = FurnitureWallGuard.Flat(to.position), place = start;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                Quaternion rotation = attempt == 0 ? to.rotation : from.rotation;
+                float y = attempt < 2 ? to.position.y : from.position.y;
+                if (guard.TrySweep(start, end, rotation.eulerAngles.y, Top(y), out place))
+                    return new Pose(new Vector3(place.x, y, place.y), rotation);
+            }
+            // A piece that was already stuck in a wall may move, otherwise it could never get out.
+            return guard.Touches(start, from.rotation.eulerAngles.y, Top(from.position.y))
+                ? new Pose(new Vector3(place.x, from.position.y, place.y), from.rotation) : from;
+        }
+
+        private float Top(float y) => y + (TryGetComponent(out BoxCollider box) ? box.size.y * transform.lossyScale.y : 0f);
+
+        // Where the piece belongs for this hand pose: upright, never inside or behind a wall,
+        // flush against a wall that is near, and on the floor when low enough.
+        private Pose SnappedPose(Pose hand)
+        {
+            Vector3 position = transform.position;
+            Quaternion rotation = transform.rotation;
+
+            Vector3 forward = Vector3.ProjectOnPlane(hand.rotation * Vector3.forward, Vector3.up);
+            if (forward.sqrMagnitude > 0.01f)
+                currentYaw = Quaternion.LookRotation(forward).eulerAngles.y + turned;
+
+            float yaw = currentYaw;
+            Vector2 wanted = FurnitureWallGuard.Flat(hand.position), place = wanted;
+            if (guard.Usable)
+            {
+                guard.ReadSize(transform);
+                float top = Top(heldPose.position.y);
+                place = guard.Sweep(FurnitureWallGuard.Flat(heldPose.position), wanted, heldPose.rotation.eulerAngles.y, top);
+                Vector2 loose = place;
+                if (snapToWallWhenNear)
+                    place = guard.PushOut(guard.Attach(place, wanted, currentYaw, ref yaw, snapDistanceFromWall * 0.6f, snapDistanceFromWall), yaw, top);
+                if (!guard.Fits(loose, place, yaw, top))
+                {
+                    guard.Detach(); // no room to stand against that wall
+                    place = loose;
+                    yaw = currentYaw;
+                }
+                currentYaw = yaw;
+            }
+
+            // The checks below measure the real object, so it stands at the candidate pose for a moment.
+            transform.SetPositionAndRotation(new Vector3(place.x, hand.position.y, place.y),
+                keepUprightWhileGrabbed ? Quaternion.Euler(0f, yaw, 0f) : hand.rotation);
+            float floorY = ResolveFloorHeight();
+            float bottomY = GetLowestBoundY();
+            // Once down, it takes a clearly higher hand to lift it again. Without this it would flip at the limit.
+            heldNearFloor = bottomY - floorY <= snapDistanceFromFloor + (heldNearFloor ? 0.15f : 0f);
+            if (heldNearFloor)
+                SnapBottomToY(floorY, bottomY);
+
+            var goal = new Pose(transform.position, transform.rotation);
+            transform.SetPositionAndRotation(position, rotation);
+            return goal;
         }
 
         private void OnReleased(SelectExitEventArgs args)
         {
-            if (keepUprightWhileGrabbed)
-                transform.rotation = Quaternion.Euler(0f, currentYaw, 0f);
-
-            if (snapToWallWhenNear)
-                SnapToNearbyWallIfNear();
+            held.Remove(this);
+            // Finish the glide: a piece that was on its way to a wall ends flush against it.
+            Pose end = Reachable(heldPose, new Pose(new Vector3(heldGoal.position.x, heldPose.position.y, heldGoal.position.z), heldGoal.rotation));
+            transform.SetPositionAndRotation(new Vector3(end.position.x, transform.position.y, end.position.z), end.rotation);
 
             float floorY = ResolveFloorHeight();
             float bottomY = GetLowestBoundY();
@@ -257,9 +360,6 @@ namespace FloorPlanVR
                 rb.useGravity = true;
             }
 
-            if (grabInteractable != null)
-                grabInteractable.movementType = originalMovementType;
-
             SetGhostActive(false);
         }
 
@@ -268,8 +368,12 @@ namespace FloorPlanVR
             if (grabInteractable == null || !grabInteractable.isSelected)
             {
                 SetGhostActive(false);
+                RestWhenLanded();
                 return;
             }
+
+            if (ControllerInput.Turn.WasPressedThisFrame())
+                turned = Mathf.Repeat(turned + 90f, 360f);
 
             if (enableKeyboardFallback)
             {
@@ -287,129 +391,23 @@ namespace FloorPlanVR
                         AdjustHeldScale(-scaleStep);
                     }
                 }
-                else
-                {
-                    Debug.LogWarning("[FurnitureFloorSnapper] Keyboard.current is null", this);
-                }
             }
 
-            currentYaw = transform.eulerAngles.y;
-            if (keepUprightWhileGrabbed)
-                transform.rotation = Quaternion.Euler(0f, currentYaw, 0f);
+            UpdatePlacementGhost(ResolveFloorHeight());
+        }
 
-            if (snapToWallWhenNear)
-                SnapToNearbyWallIfNear();
-
-            float floorY = ResolveFloorHeight();
+        // A piece that was let go in the air falls. On the floor it is fixed again, so nothing can push it around.
+        private void RestWhenLanded()
+        {
+            if (rb == null || rb.isKinematic || rb.linearVelocity.sqrMagnitude > 0.01f)
+                return;
             float bottomY = GetLowestBoundY();
-            bool nearFloor = (bottomY - floorY) <= snapDistanceFromFloor;
-
-            UpdateGrabPhysics(nearFloor);
-
-            if (nearFloor)
-                SnapBottomToY(floorY, bottomY);
-
-            UpdatePlacementGhost(floorY, nearFloor);
-        }
-
-        private void UpdateGrabPhysics(bool nearFloor)
-        {
-            if (nearFloor)
-            {
-                rb.useGravity = false;
-                rb.isKinematic = true;
-                if (grabInteractable != null)
-                    grabInteractable.movementType = XRBaseInteractable.MovementType.Instantaneous;
-            }
-            else
-            {
-                rb.isKinematic = false;
-                rb.useGravity = true;
-                if (grabInteractable != null)
-                    grabInteractable.movementType = originalMovementType;
-            }
-        }
-
-        private void SnapToNearbyWallIfNear()
-        {
-            if (walls == null || walls.Count == 0)
+            float floorY = ResolveFloorHeight();
+            if (Mathf.Abs(bottomY - floorY) > 0.02f)
                 return;
-
-            if (!TryGetHorizontalBounds(out Bounds itemBounds))
-                return;
-
-            float bestGap = float.MaxValue;
-            Bounds bestWallBounds = default;
-            bool foundWall = false;
-
-            for (int i = 0; i < walls.Count; i++)
-            {
-                EditableWall wall = walls[i];
-                if (wall == null)
-                    continue;
-
-                var wallRenderer = wall.GetComponent<Renderer>();
-                if (wallRenderer == null)
-                    continue;
-
-                Bounds wb = wallRenderer.bounds;
-
-                bool overlapsX = itemBounds.max.x >= wb.min.x - snapDistanceFromWall &&
-                                 itemBounds.min.x <= wb.max.x + snapDistanceFromWall;
-                bool overlapsZ = itemBounds.max.z >= wb.min.z - snapDistanceFromWall &&
-                                 itemBounds.min.z <= wb.max.z + snapDistanceFromWall;
-                if (!overlapsX || !overlapsZ)
-                    continue;
-
-                float dx = Mathf.Max(0f, Mathf.Max(wb.min.x - itemBounds.max.x, itemBounds.min.x - wb.max.x));
-                float dz = Mathf.Max(0f, Mathf.Max(wb.min.z - itemBounds.max.z, itemBounds.min.z - wb.max.z));
-                float gap = Mathf.Max(dx, dz);
-
-                if (gap <= snapDistanceFromWall && gap < bestGap)
-                {
-                    bestGap = gap;
-                    bestWallBounds = wb;
-                    foundWall = true;
-                }
-            }
-
-            if (!foundWall)
-                return;
-
-            float snappedYaw = Mathf.Round(transform.eulerAngles.y / 90f) * 90f;
-            currentYaw = snappedYaw;
-            transform.rotation = Quaternion.Euler(0f, snappedYaw, 0f);
-            Physics.SyncTransforms();
-
-            if (!TryGetHorizontalBounds(out itemBounds))
-                return;
-
-            float wallSizeX = bestWallBounds.size.x;
-            float wallSizeZ = bestWallBounds.size.z;
-            Vector3 pos = transform.position;
-            const float epsilon = 0.002f;
-
-            if (wallSizeX <= wallSizeZ)
-            {
-                float distToLeftFace = Mathf.Abs(itemBounds.max.x - bestWallBounds.min.x);
-                float distToRightFace = Mathf.Abs(bestWallBounds.max.x - itemBounds.min.x);
-                if (distToLeftFace <= distToRightFace)
-                    pos.x += (bestWallBounds.min.x - epsilon) - itemBounds.max.x;
-                else
-                    pos.x += (bestWallBounds.max.x + epsilon) - itemBounds.min.x;
-            }
-            else
-            {
-                float distToFrontFace = Mathf.Abs(itemBounds.max.z - bestWallBounds.min.z);
-                float distToBackFace = Mathf.Abs(bestWallBounds.max.z - itemBounds.min.z);
-                if (distToFrontFace <= distToBackFace)
-                    pos.z += (bestWallBounds.min.z - epsilon) - itemBounds.max.z;
-                else
-                    pos.z += (bestWallBounds.max.z + epsilon) - itemBounds.min.z;
-            }
-
-            transform.position = pos;
-            Physics.SyncTransforms();
+            SnapBottomToY(floorY, bottomY);
+            rb.useGravity = false;
+            rb.isKinematic = true;
         }
 
         private void SnapBottomToY(float floorY, float bottomY)
@@ -424,23 +422,25 @@ namespace FloorPlanVR
         private float ResolveFloorHeight()
         {
             Vector3 origin = new Vector3(transform.position.x, transform.position.y + raycastStartHeight, transform.position.z);
-            RaycastHit[] hits = Physics.RaycastAll(origin, Vector3.down, raycastMaxDistance, floorMask, QueryTriggerInteraction.Ignore);
+            int count = Physics.RaycastNonAlloc(origin, Vector3.down, floorHits, raycastMaxDistance, floorMask, QueryTriggerInteraction.Ignore);
 
             float bestFloorY = fallbackFloorY;
             float highestHitY = float.NegativeInfinity;
 
-            for (int i = 0; i < hits.Length; i++)
+            for (int i = 0; i < count; i++)
             {
-                Transform hitTransform = hits[i].transform;
+                Transform hitTransform = floorHits[i].transform;
                 if (hitTransform == transform || hitTransform.IsChildOf(transform))
                     continue;
                 if (hitTransform.GetComponentInParent<XRGrabInteractable>() != null)
                     continue;
 
-                if (hitTransform.name.Contains("Floor") && hits[i].point.y > highestHitY)
+                if (!floorObjects.TryGetValue(hitTransform, out bool isFloor))
+                    floorObjects[hitTransform] = isFloor = hitTransform.name.Contains("Floor");
+                if (isFloor && floorHits[i].point.y > highestHitY)
                 {
-                    highestHitY = hits[i].point.y;
-                    bestFloorY = hits[i].point.y;
+                    highestHitY = floorHits[i].point.y;
+                    bestFloorY = floorHits[i].point.y;
                 }
             }
 
@@ -452,8 +452,8 @@ namespace FloorPlanVR
             bool hasBounds = false;
             float minY = float.PositiveInfinity;
 
-            Renderer[] renderers = GetComponentsInChildren<Renderer>();
-            for (int i = 0; i < renderers.Length; i++)
+            GetComponentsInChildren(renderers);
+            for (int i = 0; i < renderers.Count; i++)
             {
                 if (!renderers[i].enabled)
                     continue;
@@ -463,8 +463,8 @@ namespace FloorPlanVR
 
             if (!hasBounds)
             {
-                Collider[] colliders = GetComponentsInChildren<Collider>();
-                for (int i = 0; i < colliders.Length; i++)
+                GetComponentsInChildren(colliders);
+                for (int i = 0; i < colliders.Count; i++)
                 {
                     if (!colliders[i].enabled)
                         continue;
@@ -474,49 +474,6 @@ namespace FloorPlanVR
             }
 
             return hasBounds ? minY : transform.position.y;
-        }
-
-        private bool TryGetHorizontalBounds(out Bounds result)
-        {
-            result = default;
-            bool initialized = false;
-
-            Renderer[] renderers = GetComponentsInChildren<Renderer>();
-            for (int i = 0; i < renderers.Length; i++)
-            {
-                if (!renderers[i].enabled)
-                    continue;
-                if (!initialized)
-                {
-                    result = renderers[i].bounds;
-                    initialized = true;
-                }
-                else
-                {
-                    result.Encapsulate(renderers[i].bounds);
-                }
-            }
-
-            if (initialized)
-                return true;
-
-            Collider[] colliders = GetComponentsInChildren<Collider>();
-            for (int i = 0; i < colliders.Length; i++)
-            {
-                if (!colliders[i].enabled)
-                    continue;
-                if (!initialized)
-                {
-                    result = colliders[i].bounds;
-                    initialized = true;
-                }
-                else
-                {
-                    result.Encapsulate(colliders[i].bounds);
-                }
-            }
-
-            return initialized;
         }
 
         private void EnsureGhost()
@@ -591,6 +548,13 @@ namespace FloorPlanVR
             if (mat.HasProperty("_Color"))
                 mat.SetColor("_Color", ghostColor);
 
+            // Setting _Surface alone is only for the Inspector. These settings make it see-through.
+            if (mat.HasProperty("_SrcBlend"))
+                mat.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
+            if (mat.HasProperty("_DstBlend"))
+                mat.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+            mat.SetOverrideTag("RenderType", "Transparent");
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
             mat.renderQueue = (int)RenderQueue.Transparent;
             return mat;
         }
@@ -609,28 +573,27 @@ namespace FloorPlanVR
             }
         }
 
-        private void UpdatePlacementGhost(float floorY, bool nearFloor)
+        private void UpdatePlacementGhost(float floorY)
         {
             if (!showPlacementGhost || ghostObject == null)
                 return;
 
-            SyncGhostColor();
-            SetGhostActive(true);
-
             Transform srcRoot = transform;
             Transform dstRoot = ghostObject.transform;
 
-            Vector3 predictedPos = srcRoot.position;
-            if (nearFloor)
-            {
-                float bottomY = GetLowestBoundY();
-                predictedPos.y += (floorY - bottomY);
-            }
+            // The ghost marks the spot on the floor below a lifted piece. Drawn inside the piece itself it would only flicker.
+            Vector3 predictedPos = new Vector3(heldGoal.position.x, srcRoot.position.y, heldGoal.position.z);
+            float drop = GetLowestBoundY() - floorY;
+            SetGhostActive(drop > 0.03f);
+            if (drop <= 0.03f)
+                return;
+            SyncGhostColor();
+            predictedPos.y -= drop;
 
-            dstRoot.SetPositionAndRotation(predictedPos, srcRoot.rotation);
+            dstRoot.SetPositionAndRotation(predictedPos, heldGoal.rotation);
             dstRoot.localScale = Vector3.one;
 
-            Matrix4x4 ghostRootMatrix = Matrix4x4.TRS(predictedPos, srcRoot.rotation, Vector3.one);
+            Matrix4x4 ghostRootMatrix = Matrix4x4.TRS(predictedPos, heldGoal.rotation, Vector3.one);
             for (int i = 0; i < ghostParts.Count; i++)
             {
                 GhostPartBinding binding = ghostParts[i];

@@ -12,10 +12,11 @@ namespace FloorPlanVR
         private const float MaximumColumn = 1.5f;
         private const float MinimumWindow = 0.5f;
         private const float MaximumWindow = 4f;
-        private const float WindowSill = 0.9f;
-        private const float WindowTop = 2.1f;
+        internal const float WindowSill = 0.9f;
+        internal const float WindowTop = 2.1f;
 
-        internal static List<WallSegment> Complete(IReadOnlyList<WallSegment> detected, Texture2D image, float metersPerPixel)
+        internal static List<WallSegment> Complete(IReadOnlyList<WallSegment> detected, Texture2D image, float metersPerPixel,
+            bool openClosedRooms = true)
         {
             // Diagonal walls take no part in the straight-wall joining below; they are added back at the end.
             var diagonals = detected.Where(wall => wall.Start.x != wall.End.x && wall.Start.y != wall.End.y).ToList();
@@ -46,6 +47,8 @@ namespace FloorPlanVR
             var columnGaps = AddColumns(walls, point => HasInk(point / metersPerPixel));
             AddWindows(walls, columnGaps, point => HasInk(point / metersPerPixel, 1), metersPerPixel);
             walls.AddRange(diagonals);
+            if (!openClosedRooms)
+                return walls;
             // A room whose door was not recognised would trap the visitor: open the shared wall so it can be entered.
             List<RoomReachability.AutoDoor> autoDoors = RoomReachability.EnsureConnected(walls, out int isolatedRooms);
             foreach (RoomReachability.AutoDoor door in autoDoors)
@@ -116,6 +119,19 @@ namespace FloorPlanVR
                 }
                 return false;
             }
+        }
+
+        // The width of one drawn door leaf at this scale, or 0 when the drawing shows no door.
+        internal static float DoorLeafWidth(IReadOnlyList<WallSegment> detected, Texture2D image, float metersPerPixel)
+        {
+            if (detected.Count == 0)
+                return 0f;
+            var doors = Complete(detected, image, metersPerPixel, openClosedRooms: false)
+                .SelectMany(wall => wall.Openings).Where(opening => !opening.IsWindow).ToArray();
+            float[] leaves = doors.Where(door => door.Swing != DoorSwing.Unspecified).Select(door => door.Width).ToArray();
+            if (leaves.Length == 0) // A double door has no single swing; each leaf is half of it.
+                leaves = doors.Where(door => door.Width >= 1.4f).Select(door => door.Width * 0.5f).ToArray();
+            return leaves.Length == 0 ? 0f : leaves.OrderBy(width => width).ElementAt(leaves.Length / 2);
         }
 
         // A square box crossed by one diagonal marks a column. It sits in a gap of an otherwise straight wall,
@@ -197,7 +213,10 @@ namespace FloorPlanVR
                         HasLeaf(to, -1f, width, axis, vertical, hasInk, pixel);
                     if (!doubleDoor && width > MaximumDoor && !exterior)
                         continue;
-                    if (!doubleDoor && CountLines(from, to, axis, first.Thickness, vertical, hasInk, pixel) < 2)
+                    // A sliding door can also be a single line beside the wall, along which its panel moves.
+                    bool sliding = !exterior && width >= MinimumDoor && width <= 1.3f &&
+                        CountLines(from, to, axis, first.Thickness + 0.2f, vertical, hasInk, pixel) >= 1;
+                    if (!doubleDoor && !sliding && CountLines(from, to, axis, first.Thickness, vertical, hasInk, pixel) < 2)
                         continue;
 
                     float start = Along(first.Start, vertical);

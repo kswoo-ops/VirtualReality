@@ -86,7 +86,7 @@ namespace FloorPlanVR
                 };
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 File.WriteAllText(path, JsonUtility.ToJson(data, true));
-                ShowEditToast($"Saved {data.walls.Length} walls, {data.furniture.Length} furniture");
+                ShowEditToast($"벽 {data.walls.Length}개, 가구 {data.furniture.Length}개를 저장했어요");
                 Debug.Log($"Saved edits to {path}", this);
                 return true;
             }
@@ -103,7 +103,7 @@ namespace FloorPlanVR
             if (path == null || !File.Exists(path))
                 return false;
             File.Delete(path);
-            ShowEditToast("Deleted saved edits");
+            ShowEditToast("저장한 내용을 지웠어요");
             return true;
         }
 
@@ -138,8 +138,16 @@ namespace FloorPlanVR
             GUI.Label(new Rect(12f, 10f, 420f, 28f), editToast);
         }
 
+        // Short messages for the visitor. The in-game menu shows them; without it they are drawn in the corner.
+        public static event Action<string> Notified;
+
         private void ShowEditToast(string message)
         {
+            if (Notified != null)
+            {
+                Notified(message);
+                return;
+            }
             editToast = message;
             editToastUntil = Time.unscaledTime + 3f;
         }

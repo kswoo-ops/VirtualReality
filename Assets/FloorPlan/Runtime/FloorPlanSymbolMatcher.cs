@@ -6,9 +6,9 @@ namespace FloorPlanVR
 {
     // Finds every copy of one marked symbol (for example a chair) on a plan, in all four quarter-turn orientations.
     // CAD plans reuse the same block for every chair or table, so one marked example is enough to find the rest.
-    internal static class FloorPlanSymbolMatcher
+    public static class FloorPlanSymbolMatcher
     {
-        internal struct Match
+        public struct Match
         {
             public int X, Y, Width, Height; // area in plan pixels, y counted from the bottom like the texture
             public int Turns;               // clockwise quarter turns compared with the marked example
@@ -16,7 +16,7 @@ namespace FloorPlanVR
         }
 
         // example: x, y (bottom-left) and size in plan pixels. occupied: areas that already hold furniture.
-        internal static List<Match> FindSimilar(Color32[] pixels, int width, int height, int exampleX, int exampleY,
+        public static List<Match> FindSimilar(Color32[] pixels, int width, int height, int exampleX, int exampleY,
             int exampleWidth, int exampleHeight, float metersPerPixel, IReadOnlyList<(int x, int y, int w, int h)> occupied)
         {
             var result = new List<Match>();

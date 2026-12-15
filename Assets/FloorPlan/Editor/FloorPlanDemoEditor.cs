@@ -227,7 +227,7 @@ namespace FloorPlanVR
                 if (entry.FindPropertyRelative("image").objectReferenceValue == image)
                     counts[Mathf.Clamp(entry.FindPropertyRelative("kind").enumValueIndex, 0, counts.Length - 1)]++;
             }
-            string[] names = { "테이블", "의자", "카운터" };
+            string[] names = { "테이블", "의자", "카운터", "소파" };
             string summary = "";
             for (int k = 0; k < counts.Length; k++)
                 if (counts[k] > 0)
@@ -366,7 +366,7 @@ namespace FloorPlanVR
 
     internal sealed class FloorPlanReferencePicker : EditorWindow
     {
-        private static readonly string[] FurnitureKinds = { "테이블", "의자", "카운터" };
+        private static readonly string[] FurnitureKinds = { "테이블", "의자", "카운터", "소파" };
         [SerializeField] private FloorPlanDemo demo;
         [SerializeField] private Texture2D image;
         private Vector2 scroll;

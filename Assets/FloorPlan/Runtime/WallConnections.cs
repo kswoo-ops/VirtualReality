@@ -57,6 +57,31 @@ namespace FloorPlanVR
             return true;
         }
 
+        // The selected wall and all walls that continue it end to end in the same direction. Units are meters.
+        public static List<int> InLine(IReadOnlyList<WallSegment> walls, int selected)
+        {
+            const float gap = 0.06f;
+            Vector2 axis = (walls[selected].End - walls[selected].Start).normalized;
+            var line = new List<int> { selected };
+            for (int next = 0; next < line.Count; next++)
+            {
+                WallSegment wall = walls[line[next]];
+                for (int i = 0; i < walls.Count; i++)
+                {
+                    WallSegment other = walls[i];
+                    if (line.Contains(i) || Mathf.Abs(Cross(axis, (other.End - other.Start).normalized)) > 0.02f ||
+                        Mathf.Abs(Cross(axis, other.Start - wall.Start)) > (wall.Thickness + other.Thickness) * 0.5f + 0.01f)
+                        continue;
+                    float a = Vector2.Dot(axis, wall.Start), b = Vector2.Dot(axis, wall.End);
+                    float c = Vector2.Dot(axis, other.Start), d = Vector2.Dot(axis, other.End);
+                    float apart = Mathf.Max(Mathf.Min(a, b), Mathf.Min(c, d)) - Mathf.Min(Mathf.Max(a, b), Mathf.Max(c, d));
+                    if (Mathf.Abs(apart) <= gap)
+                        line.Add(i);
+                }
+            }
+            return line;
+        }
+
         private static bool TryFindJoin(WallSegment source, WallSegment replacement, WallSegment neighbor,
             float unitsPerMeter, out Vector2 join, out bool atStart)
         {

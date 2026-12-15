@@ -79,6 +79,7 @@ namespace FloorPlanVR
         public static List<WallSegment> DetectWallsAutomatically(Texture2D image, out float metersPerPixel)
         {
             const float assumedWallThickness = 0.20f;
+            const float assumedDoorLeaf = 0.90f;
             if (image == null || !image.isReadable)
                 throw new ArgumentException("Select a readable PNG or JPG floor plan.");
 
@@ -96,7 +97,28 @@ namespace FloorPlanVR
             }
 
             int longest = Mathf.Max(width, height);
-            foreach (float assumedSpan in new[] { 16f, 26f, 10f, 40f })
+            float[] assumedSpans = { 16f, 26f, 10f, 40f };
+            // Doors vary far less in size than walls do (0.1 to 0.3 m), and a page border never has one,
+            // so a drawn door decides the scale whenever there is one.
+            foreach (float assumedSpan in assumedSpans)
+            {
+                float probe = Mathf.Clamp(assumedSpan / longest, 0.0001f, 0.25f);
+                var detected = Detect(probe);
+                if (!HasBothDirections(Structural(detected, probe)))
+                    continue;
+                float leaf = DetectedWallLayout.DoorLeafWidth(detected, image, probe * resize);
+                if (leaf <= 0f)
+                    continue;
+                float refined = Mathf.Clamp(probe * assumedDoorLeaf / leaf, 0.0001f, 0.25f);
+                var adjusted = Detect(refined);
+                if (!HasBothDirections(Structural(adjusted, refined)) ||
+                    PixelLength(Structural(adjusted, refined), refined) < 0.8f * PixelLength(Structural(detected, probe), probe))
+                    continue;
+                metersPerPixel = refined * resize;
+                return adjusted;
+            }
+
+            foreach (float assumedSpan in assumedSpans)
             {
                 float probe = Mathf.Clamp(assumedSpan / longest, 0.0001f, 0.25f);
                 var detected = Detect(probe);
@@ -203,17 +225,42 @@ namespace FloorPlanVR
             WallSegment[] before = generatedWalls.Select(item => item.Segment).ToArray();
             if (!WallConnections.TryEdit(before, selected, replacement, 1f, 0.001f, out WallSegment[] after))
                 return false;
-            for (int i = 0; i < after.Length; i++)
+            ApplySegments(after);
+            return true;
+        }
+
+        internal WallSegment[] CaptureSegments() => generatedWalls.Select(item => item.Segment).ToArray();
+
+        internal void ApplySegments(IReadOnlyList<WallSegment> after)
+        {
+            for (int i = 0; i < after.Count; i++)
             {
-                if (before[i].Start == after[i].Start && before[i].End == after[i].End)
-                    continue;
                 EditableWall item = generatedWalls[i];
+                if (item.Start == after[i].Start && item.End == after[i].End && item.Openings.SequenceEqual(after[i].Openings))
+                    continue;
                 float elevation = item.transform.localPosition.y;
                 item.SetSegment(after[i], item.Height);
                 Vector3 position = item.transform.localPosition;
                 position.y = elevation;
                 item.transform.localPosition = position;
             }
+        }
+
+        // Moves a wall sideways, measured from an earlier state so that dragging back restores that state exactly.
+        // Walls that continue it in the same line (beyond a column, for example) move along, so the room stays closed.
+        internal bool TryMoveWall(WallSegment[] from, EditableWall wall, Vector2 offset)
+        {
+            int selected = generatedWalls?.IndexOf(wall) ?? -1;
+            if (selected < 0)
+                return false;
+            WallSegment[] after = from;
+            foreach (int index in WallConnections.InLine(from, selected))
+            {
+                WallSegment shifted = after[index].WithGeometry(after[index].Start + offset, after[index].End + offset, after[index].Thickness);
+                if (!WallConnections.TryEdit(after, index, shifted, 1f, 0.1f, out after))
+                    return false;
+            }
+            ApplySegments(after);
             return true;
         }
 

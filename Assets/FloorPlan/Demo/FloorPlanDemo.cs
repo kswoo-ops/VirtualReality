@@ -6,6 +6,7 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.Rendering;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
+using UnityEngine.XR.Interaction.Toolkit.Locomotion.Teleportation;
 
 namespace FloorPlanVR
 {
@@ -39,7 +40,7 @@ namespace FloorPlanVR
         [SerializeField] private float furnitureMass = 5f;
         [SerializeField]
         private XRBaseInteractable.MovementType grabMovementType =
-            XRBaseInteractable.MovementType.VelocityTracking;
+            XRBaseInteractable.MovementType.Instantaneous;
         [SerializeField] private float snapDistanceFromFloor = 0.65f;
         [SerializeField] private bool keepUprightWhileGrabbed = true;
         [SerializeField] private bool snapToWallWhenNear = true;
@@ -83,7 +84,8 @@ namespace FloorPlanVR
         private void Start()
         {
             ownsPreview = buildPreviewEnvironment;
-            GenerateDemo();
+            if (!builtFromImage)
+                GenerateDemo();
         }
 
         private void Update()
@@ -353,6 +355,8 @@ namespace FloorPlanVR
                 DemoFinishes.Paint(panel, new Color(0.92f, 0.86f, 0.74f));
                 ceilingPanels.Add((panel.transform, panel.transform.localPosition));
             }
+            // Lets the teleport pointer of the rig land here. Only that pointer uses interaction layer 31.
+            floorSurfaces.AddComponent<TeleportationArea>().interactionLayers = 1 << 31;
         }
 
         private static GameObject NewGroup(string name, Transform parent)
@@ -600,6 +604,7 @@ namespace FloorPlanVR
             {
                 var item = new DemoFurniture { kind = kind, area = area, height = DemoFurniture.DefaultHeight(kind), quarterTurns = turns };
                 item.Create(worldLayout, 1f, finishes);
+                sampleFurniture.Add(worldLayout.GetChild(worldLayout.childCount - 1).gameObject);
             }
             Physics.SyncTransforms();
         }
@@ -638,11 +643,23 @@ namespace FloorPlanVR
                     snapDistanceFromWall,
                     showPlacementGhost,
                     ghostColor);
-                snapper.ConfigureScaleActions(growScaleAction, shrinkScaleAction, scaleStep);
+                // A demo that was built from a picked image has no actions from the Inspector.
+                snapper.ConfigureScaleActions(
+                    HasBinding(growScaleAction) ? growScaleAction : new InputActionProperty(ControllerInput.Grow),
+                    HasBinding(shrinkScaleAction) ? shrinkScaleAction : new InputActionProperty(ControllerInput.Shrink), scaleStep);
                 snapper.SetFloorHeight(floorTopY);
                 snapper.SetReferenceWalls(walls);
+                // Standing furniture stays fixed until it is grabbed. A piece carried past would knock it over otherwise.
+                if (!itemObj.GetComponent<XRGrabInteractable>().isSelected)
+                {
+                    var body = itemObj.GetComponent<Rigidbody>();
+                    body.useGravity = false;
+                    body.isKinematic = true;
+                }
             }
         }
+
+        private static bool HasBinding(InputActionProperty property) => property.action != null && property.action.bindings.Count > 0;
 
         private void AlignXrOriginToRoom()
         {
@@ -661,7 +678,23 @@ namespace FloorPlanVR
                 bounds.center.x + spawnOffsetFromCenter.x,
                 GetFloorTopY() + spawnOffsetFromCenter.y,
                 bounds.center.z + spawnOffsetFromCenter.z);
-            xrOrigin.MoveCameraToWorldLocation(targetFootPos);
+            if (footprint != null)
+            {
+                Bounds[] obstacles = renderers.Select(r => r.bounds).Concat(FurnitureItems().Select(ItemBounds)).ToArray();
+                const float clearance = 0.35f;
+                bool clear = footprint.Any(strip => strip.Contains(new Vector2(targetFootPos.x, targetFootPos.z))) &&
+                    !obstacles.Any(item => targetFootPos.x > item.min.x - clearance && targetFootPos.x < item.max.x + clearance &&
+                                           targetFootPos.z > item.min.z - clearance && targetFootPos.z < item.max.z + clearance);
+                if (!clear && TryFindSpawn(footprint, obstacles, floorY, out Vector3 free))
+                    targetFootPos = new Vector3(free.x, targetFootPos.y, free.z);
+            }
+            // This call places the eyes, not the feet, so add the eye height above the floor.
+            if (footprint != null && TryFindView(out Vector3 spot, out Vector3 view))
+            {
+                targetFootPos = new Vector3(spot.x, targetFootPos.y, spot.z);
+                xrOrigin.MatchOriginUpCameraForward(Vector3.up, view);
+            }
+            xrOrigin.MoveCameraToWorldLocation(targetFootPos + Vector3.up * xrOrigin.CameraInOriginSpaceHeight);
         }
 
         private float GetFloorTopY()

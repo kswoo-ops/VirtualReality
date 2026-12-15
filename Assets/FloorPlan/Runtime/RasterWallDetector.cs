@@ -35,6 +35,8 @@ namespace FloorPlanVR
             RemoveThinRuns(solid, false);
             var shortReturns = new List<WallSegment>();
             var outlinedWalls = new List<WallSegment>();
+            var glazedWalls = new List<WallSegment>();
+            var columns = new List<WallSegment>();
             AppendWalls(false, solid, outlined: false);
             AppendWalls(true, solid, outlined: false);
             JoinInterruptedWalls();
@@ -44,7 +46,8 @@ namespace FloorPlanVR
                 bool connected = false;
                 for (int i = 0; i < longWallCount; i++)
                 {
-                    if (!TouchesPerpendicular(wall, result[i]))
+                    // Either its end meets a wall, or a wall ends at its side.
+                    if (!TouchesPerpendicular(wall, result[i]) && !TouchesPerpendicular(result[i], wall))
                         continue;
                     connected = true;
                     break;
@@ -71,8 +74,42 @@ namespace FloorPlanVR
                     break;
                 }
             }
+            foreach (WallSegment glazed in glazedWalls)
+            {
+                // The solid pieces between the windows were found as separate walls before.
+                result.RemoveAll(wall => IsPartOf(wall, glazed));
+                result.Add(glazed);
+            }
             AppendDiagonalWalls();
+            AppendColumns();
             return result;
+
+            bool IsPartOf(WallSegment wall, WallSegment whole)
+            {
+                bool vertical = whole.Start.x == whole.End.x;
+                if (vertical != (wall.Start.x == wall.End.x))
+                    return false;
+                float first = vertical ? wall.Start.y : wall.Start.x, last = vertical ? wall.End.y : wall.End.x;
+                float wholeFirst = vertical ? whole.Start.y : whole.Start.x, wholeLast = vertical ? whole.End.y : whole.End.x;
+                float apart = vertical ? wall.Start.x - whole.Start.x : wall.Start.y - whole.Start.y;
+                return Math.Abs(apart) <= whole.Thickness * 0.4f && first >= wholeFirst - 0.05f && last <= wholeLast + 0.05f;
+            }
+
+            // Filled squares that stand free inside the building. Outside of it they are part of the title or a symbol.
+            void AppendColumns()
+            {
+                float left = float.MaxValue, bottom = float.MaxValue, right = float.MinValue, top = float.MinValue;
+                foreach (WallSegment wall in result)
+                {
+                    left = Math.Min(left, wall.Start.x);
+                    right = Math.Max(right, wall.End.x);
+                    bottom = Math.Min(bottom, wall.Start.y);
+                    top = Math.Max(top, wall.End.y);
+                }
+                foreach (WallSegment column in columns)
+                    if (column.Start.x > left && column.End.x < right && column.Start.y > bottom && column.Start.y < top)
+                        result.Add(column);
+            }
 
             // Thick straight strokes that are not horizontal or vertical: whatever is left of the filled ink after the
             // axis-aligned walls are cut away, grouped into connected pieces that are long, thin and straight.
@@ -347,10 +384,14 @@ namespace FloorPlanVR
                 {
                     foreach (Band band in bands)
                     {
+                        if (!vertical && IsFreeSquare(band))
+                            Emit(band.MinStart, band.MaxEnd, band.FirstRow, band.LastRow, vertical, columns);
+                        int length = band.MaxEnd - band.MinStart;
+                        // The pier beside a door can be almost as short as the wall is thick.
                         if (band.Thickness >= minimumThickness && band.Thickness <= maximumThickness &&
-                            band.MaxEnd - band.MinStart >= 2 * band.Thickness)
+                            length * 2 >= band.Thickness * (length < minimumLength ? 3 : 4))
                             Emit(band.MinStart, band.MaxEnd, band.FirstRow, band.LastRow, vertical,
-                                band.MaxEnd - band.MinStart < minimumLength ? shortReturns : result);
+                                length < minimumLength ? shortReturns : result);
                     }
                     return;
                 }
@@ -360,6 +401,7 @@ namespace FloorPlanVR
                 // Thin-line rectangles thicker than a real wall are room-name boxes and furniture, not walls.
                 int maximumOutlined = Math.Min(maximumThickness, Mathf.CeilToInt(0.3f / metersPerPixel));
                 int thinLimit = Math.Max(1, Mathf.FloorToInt(0.035f / metersPerPixel));
+                FindGlazedWalls(bands, thinLimit, vertical);
                 for (int i = 0; i < bands.Count; i++)
                 {
                     Band first = bands[i];
@@ -394,6 +436,140 @@ namespace FloorPlanVR
                         second.Paired = true;
                         break;
                     }
+                }
+            }
+
+            bool IsFreeSquare(Band band)
+            {
+                int length = band.MaxEnd - band.MinStart, thickness = band.Thickness;
+                int smallest = Mathf.CeilToInt(0.2f / metersPerPixel), largest = Mathf.FloorToInt(0.9f / metersPerPixel);
+                if (Math.Min(length, thickness) < smallest || Math.Max(length, thickness) > largest || Math.Max(length, thickness) > 1.6f * Math.Min(length, thickness))
+                    return false;
+                const int away = 4;
+                int ink = 0, around = 0;
+                for (int x = band.MinStart - away; x < band.MaxEnd + away; x++)
+                {
+                    Look(x, band.FirstRow - away);
+                    Look(x, band.LastRow + away);
+                }
+                for (int y = band.FirstRow - away; y <= band.LastRow + away; y++)
+                {
+                    Look(band.MinStart - away, y);
+                    Look(band.MaxEnd - 1 + away, y);
+                }
+                return ink * 20 <= around;
+
+                void Look(int x, int y)
+                {
+                    around++;
+                    if (x >= 0 && y >= 0 && x < width && y < height && dark[y * width + x])
+                        ink++;
+                }
+            }
+
+            // A glass front is drawn as three evenly spaced thin lines between solid piers, often too short to be found as walls.
+            // The lines run on into the piers, so the three of them together cover the whole wall.
+            void FindGlazedWalls(List<Band> bands, int thinLimit, bool vertical)
+            {
+                int widest = Mathf.CeilToInt(0.3f / metersPerPixel), shortest = Mathf.CeilToInt(1f / metersPerPixel);
+                int slack = Mathf.CeilToInt(0.1f / metersPerPixel);
+                for (int i = 0; i < bands.Count; i++)
+                for (int j = i + 1; j < bands.Count && bands[j].FirstRow - bands[i].FirstRow < widest; j++)
+                for (int k = j + 1; k < bands.Count && bands[k].FirstRow - bands[i].FirstRow < widest; k++)
+                {
+                    Band first = bands[i], middle = bands[j], last = bands[k];
+                    if (first.Paired || middle.Paired || last.Paired || !Matches(first, middle) || !Matches(first, last) ||
+                        first.End - first.Start < shortest || last.LastRow - first.FirstRow + 1 < minimumThickness)
+                        continue;
+                    int gap = middle.FirstRow - first.LastRow, other = last.FirstRow - middle.LastRow;
+                    if (gap < 3 || other < 3 || Math.Abs(gap - other) > Math.Max(2, gap / 4))
+                        continue;
+                    if (TryEmitGlazedWall(first, last, vertical))
+                        first.Paired = middle.Paired = last.Paired = true;
+                }
+
+                bool Matches(Band a, Band b) => a.Thickness <= thinLimit && b.Thickness <= thinLimit &&
+                    Math.Abs(a.Start - b.Start) <= slack && Math.Abs(a.End - b.End) <= slack;
+            }
+
+            bool TryEmitGlazedWall(Band first, Band last, bool vertical)
+            {
+                int start = Math.Max(first.Start, last.Start), end = Math.Min(first.End, last.End);
+                int depth = vertical ? width : height;
+                var piers = new List<(int from, int to)>();
+                for (int x = start; x < end; x++)
+                {
+                    int from = x;
+                    while (x < end && IsFilled(x))
+                        x++;
+                    if (x - from >= minimumThickness)
+                        piers.Add((from, x));
+                }
+                // Without a solid pier at both ends this is a piece of furniture or a set of dimension lines.
+                if (piers.Count < 2 || piers[0].from > start + endpointTolerance || piers[piers.Count - 1].to < end - endpointTolerance)
+                    return false;
+
+                // A pier shows how thick the wall is. At a corner it runs on into the other wall, so the thinnest one counts.
+                int center = (first.FirstRow + last.LastRow) / 2;
+                int low = first.FirstRow, high = last.LastRow;
+                int thinnest = Mathf.CeilToInt(0.36f / metersPerPixel);
+                foreach ((int from, int to) in piers)
+                {
+                    int x = (from + to) / 2, a = center, b = center;
+                    while (a > 0 && IsDark(dark, x, a - 1, vertical))
+                        a--;
+                    while (b < depth - 1 && IsDark(dark, x, b + 1, vertical))
+                        b++;
+                    if (b - a + 1 >= thinnest)
+                        continue;
+                    thinnest = b - a + 1;
+                    low = a;
+                    high = b;
+                }
+
+                var openings = new List<WallOpening>();
+                for (int i = 1; i < piers.Count; i++)
+                {
+                    int from = piers[i - 1].to, to = piers[i].from;
+                    float size = (to - from) * metersPerPixel;
+                    if (size < 0.4f)
+                        continue;
+                    float middle = ((from + to) * 0.5f - start) * metersPerPixel;
+                    // The overlapping panels of a sliding door add more lines.
+                    int crowded = 0;
+                    for (int x = from; x < to; x++)
+                        if (LinesAt(x) > 3)
+                            crowded++;
+                    openings.Add(crowded * 5 > to - from ? new WallOpening(middle, size)
+                        : new WallOpening(middle, size, DoorSwing.Unspecified, DetectedWallLayout.WindowSill, DetectedWallLayout.WindowTop));
+                }
+                if (openings.Count == 0)
+                    return false;
+                var plain = new List<WallSegment>(1);
+                Emit(start, end, low, high, vertical, plain);
+                glazedWalls.Add(new WallSegment(plain[0].Start, plain[0].End, plain[0].Thickness, openings.ToArray()));
+                return true;
+
+                bool IsFilled(int x)
+                {
+                    for (int row = first.FirstRow; row <= last.LastRow; row++)
+                        if (!IsDark(dark, x, row, vertical))
+                            return false;
+                    return true;
+                }
+
+                int LinesAt(int x)
+                {
+                    int lines = 0;
+                    bool before = false;
+                    for (int row = Math.Max(0, first.FirstRow - 3); row <= Math.Min(depth - 1, last.LastRow + 3); row++)
+                    {
+                        bool now = IsDark(dark, x, row, vertical);
+                        if (now && !before)
+                            lines++;
+                        before = now;
+                    }
+                    return lines;
                 }
             }
 
