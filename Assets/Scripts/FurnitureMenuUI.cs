@@ -9,7 +9,7 @@ using FloorPlanVR;
 
 // The in-game menu. While walking only a small "menu" button is visible. It opens a panel with furniture cards,
 // and round buttons there lead to the other tools. Only one tool is open at a time.
-public class FurnitureMenuUI : MonoBehaviour
+public partial class FurnitureMenuUI : MonoBehaviour
 {
     // The old menu of the scene. It stays hidden; its place under the camera is reused.
     public GameObject furniturePanel;
@@ -93,6 +93,7 @@ public class FurnitureMenuUI : MonoBehaviour
 
     void OnDestroy()
     {
+        CloseInspection();
         FloorPlanDemo.Notified -= Say;
         foreach (Texture2D photo in photos.Values)
             Destroy(photo);
@@ -103,30 +104,36 @@ public class FurnitureMenuUI : MonoBehaviour
     void Update()
     {
         ShowSimulatorHelp(help);
-        if (Demo == null || (Camera.main == null && hud == null)) return;
+        if (Demo == null || (Camera.main == null && hud == null)) { CloseInspection(); return; }
         if (hud == null) BuildHud();
         if (greeted != Demo)
         {
+            CloseInspection();
             greeted = Demo;
             overview = Demo.GetComponent<FloorPlanOverview>();
             Say("왼쪽 메뉴 버튼을 눌러 가구를 놓아 보세요", 6f);
         }
         ReadKeys();
         ReadController();
+        if (Above && InspectionActive) CloseInspection();
+        UpdateInspection();
 
         // Narrow windows get a smaller bar instead of one that is cut off.
-        float fit = Mathf.Min(1f, UiKit.ViewWidth(eye, hud.localPosition.z) * 940f / wallBar.Width);
+        float widest = Mathf.Max(wallBar.Width, measurementBar.Width, 590f);
+        float fit = Mathf.Min(1f, UiKit.ViewWidth(eye, hud.localPosition.z) * 940f / widest);
         hud.localScale = Vector3.one * (0.001f * fit);
 
         bool walls = Room != null && Room.Active;
-        menuButton.SetActive(!walls && shop == null && !PlanOpen && !Above);
+        menuButton.SetActive(!walls && shop == null && !PlanOpen && !Above && !InspectionActive);
         wallBar.Visible = walls;
         if (walls) wallBar.Title = Room.Status;
 
         bool recent = Time.unscaledTime < messageUntil;
         if (shop != null)
             shopTitle.text = tooltip ?? (recent ? message : "가구 놓기");
-        hint.Show(shop != null || PlanOpen || Above ? null : tooltip ?? (help ? walls ? WallKeys : Keys : recent ? message : null));
+        hint.Show(shop != null || PlanOpen || Above || infoPanel != null || FurnitureDetailsVisible ? null :
+            measurement != null ? tooltip ?? "오른쪽 트리거 / 마우스 클릭  지점 선택" :
+            tooltip ?? (help ? walls ? WallKeys : Keys : recent ? message : null));
     }
 
     private const string WallKeys = "그립  벽이나 천장 잡고 끌기     Y  되돌리기     왼쪽 메뉴 버튼  완료";
@@ -135,6 +142,12 @@ public class FurnitureMenuUI : MonoBehaviour
     {
         Keyboard keyboard = Keyboard.current;
         if (keyboard == null) return;
+        if (InspectionActive)
+        {
+            if (keyboard.mKey.wasPressedThisFrame || keyboard.escapeKey.wasPressedThisFrame) CloseInspection();
+            else if (keyboard.backspaceKey.wasPressedThisFrame) measurement?.Reset();
+            return;
+        }
         if (keyboard.slashKey.wasPressedThisFrame) ToggleHelp();
         if (keyboard.fKey.wasPressedThisFrame)
         {
@@ -164,7 +177,8 @@ public class FurnitureMenuUI : MonoBehaviour
         bool simulated = Keyboard.current != null && Keyboard.current.mKey.isPressed;
         if (ControllerInput.Menu.WasPressedThisFrame() && !simulated)
         {
-            if (PlanOpen) RuntimeFurnitureEditor.Current.Remind(); // one wrong press must not throw the edits away
+            if (InspectionActive) CloseInspection();
+            else if (PlanOpen) RuntimeFurnitureEditor.Current.Remind(); // one wrong press must not throw the edits away
             else if (Above) overview.Toggle();
             else if (walls) EditRoom(false);
             else if (shop != null) CloseShop();
@@ -172,7 +186,8 @@ public class FurnitureMenuUI : MonoBehaviour
         }
         if (PlanOpen && ControllerInput.Turn.WasPressedThisFrame()) RuntimeFurnitureEditor.Current.TurnSelected();
         if (!ControllerInput.Undo.WasPressedThisFrame()) return;
-        if (PlanOpen) RuntimeFurnitureEditor.Current.Undo();
+        if (measurement != null) measurement.Reset();
+        else if (PlanOpen) RuntimeFurnitureEditor.Current.Undo();
         else if (walls) Room.Undo();
     }
 
@@ -224,13 +239,14 @@ public class FurnitureMenuUI : MonoBehaviour
         wallBar.AddPill("완료", 104f, () => EditRoom(false));
         wallBar.Visible = false;
         hint = new UiHint(hud, -50f);
+        BuildInspectionHud();
     }
 
     // ---------------------------------------------------------------- furniture cards
 
     private void OpenShop()
     {
-        if (Demo == null || shop != null || Camera.main == null || PlanOpen) return;
+        if (Demo == null || shop != null || Camera.main == null || PlanOpen || InspectionActive) return;
         EditRoom(false);
         tooltip = null;
         messageUntil = 0f;
@@ -247,6 +263,8 @@ public class FurnitureMenuUI : MonoBehaviour
             (Icon.Plan, "도면에서 편집", OpenPlanEditor),
             (Icon.Walls, "벽·천장 편집", () => EditRoom(true)),
             (Icon.Above, "위에서 보기", () => { CloseShop(); Demo?.ToggleOverview(); }),
+            (Icon.Ruler, "거리 측정", OpenMeasurement),
+            (Icon.Info, "공간 정보", OpenSpaceInfo),
             (Icon.Help, "도움말", ToggleHelp),
             (Icon.Close, "닫기", CloseShop)
         };

@@ -50,6 +50,18 @@ namespace FloorPlanVR
 
         public static bool AnyHeld => held.Count > 0;
 
+        // The information HUD reads the piece currently held without changing its grab transformer.
+        public static GameObject HeldFurniture
+        {
+            get
+            {
+                foreach (FurnitureFloorSnapper piece in held)
+                    if (piece != null && piece.grabInteractable != null && piece.grabInteractable.isSelected)
+                        return piece.gameObject;
+                return null;
+            }
+        }
+
         // Holding: the toolkit asks for the target pose, and all snapping happens on that pose before it is applied.
         // Moving the object afterwards instead would fight the toolkit every frame, which looks like fluttering.
         private const float FollowTime = 0.10f;

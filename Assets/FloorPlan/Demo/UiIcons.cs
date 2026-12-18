@@ -5,7 +5,7 @@ namespace FloorPlanVR
 {
     public enum Icon
     {
-        Plus, Minus, Close, Help, Above, Plan, Walls, Undo, Reset, Up, Down, Trash, Select, Multi, Move, Arrange, Fit, Top, Menu
+        Plus, Minus, Close, Help, Above, Plan, Walls, Undo, Reset, Up, Down, Trash, Select, Multi, Move, Arrange, Fit, Top, Menu, Ruler, Info
     }
 
     // Simple line icons, drawn once when first needed, so the project needs no image files for them.
@@ -51,6 +51,15 @@ namespace FloorPlanVR
             {
                 case Icon.Plus: Line(-0.6f, 0f, 0.6f, 0f); Line(0f, -0.6f, 0f, 0.6f); break;
                 case Icon.Minus: Line(-0.6f, 0f, 0.6f, 0f); break;
+                case Icon.Ruler:
+                    Box(-0.72f, -0.36f, 0.72f, 0.36f);
+                    for (int i = 0; i < 5; i++) Line(-0.48f + i * 0.24f, 0.36f, -0.48f + i * 0.24f, i % 2 == 0 ? -0.08f : 0.10f);
+                    break;
+                case Icon.Info:
+                    Arc(0f, 0f, 0.65f, 0f, 360f);
+                    Line(0f, 0.08f, 0f, -0.32f);
+                    Line(0f, 0.30f, 0f, 0.36f);
+                    break;
                 case Icon.Close: Line(-0.48f, -0.48f, 0.48f, 0.48f); Line(-0.48f, 0.48f, 0.48f, -0.48f); break;
                 case Icon.Help:
                     Arc(0f, 0.30f, 0.34f, -50f, 180f);
